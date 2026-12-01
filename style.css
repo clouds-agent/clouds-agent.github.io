@@ -3697,7 +3697,8 @@ input[type="checkbox"] {
     left: 50%;
     bottom: 22px;
     transform: translateX(-50%);
-    z-index: 9999;
+    /* 必须高于 .modal(10000)，否则弹窗打开时提示会被弹窗遮罩压暗 */
+    z-index: 10100;
     display: flex;
     flex-direction: column-reverse;
     gap: 7px;
