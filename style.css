@@ -3354,6 +3354,49 @@ input[type="checkbox"] {
     margin-top: 0.6rem;
 }
 
+/* 多账号签到：贴在单账号签到下面一条 */
+.profile-actions--multi {
+    margin-top: 0.45rem;
+}
+
+#multi-checkin-btn {
+    font-weight: 600;
+}
+
+#multi-checkin-status {
+    margin-top: 0.5rem;
+    animation: statusFadeIn 0.3s var(--ease) both;
+    overflow-wrap: anywhere;
+}
+
+#multi-checkin-status:empty {
+    animation: none;
+}
+
+.multi-checkin-head {
+    display: block;
+    font-weight: 600;
+}
+
+.multi-checkin-detail {
+    display: block;
+    margin-top: 0.16rem;
+    font-size: 0.78rem;
+    line-height: 1.45;
+    opacity: 0.82;
+}
+
+@keyframes statusFadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(-4px);
+    }
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
 .profile-footer {
     flex-direction: column;
     align-items: stretch;

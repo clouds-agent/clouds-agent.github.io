@@ -2628,6 +2628,137 @@ function setupCheckin() {
 
 }
 
+// ============ 多账号签到 ============
+
+// 服务端对「今天已经签过」的提示语各版本不一样，这里统一当作成功
+const CHECKIN_ALREADY_RE = /已签到|已经签到|重复签到|今日已签|already/i;
+
+// 取一个账号在提示语里好认的名字
+function checkinAccountLabel(acc, index) {
+    const name = String((acc && acc.userId) || '').trim();
+    // 登录成功后写入的是昵称；没拿到昵称时是 token 前 8 位加省略号，这种就不当名字用
+    if (name && !/\.\.\.$/.test(name)) return name;
+    return '账号 ' + (index + 1);
+}
+
+// 多账号签到要覆盖的账号：快捷登录里保存的全部 token，去重，当前账号也带上
+function collectCheckinAccounts() {
+    const accounts = getAccountHistory().filter(acc => acc && typeof acc.token === 'string' && acc.token.length > 20);
+    const seen = new Set();
+    const list = [];
+    accounts.forEach(acc => {
+        if (seen.has(acc.token)) return;
+        seen.add(acc.token);
+        list.push(acc);
+    });
+    const current = getToken();
+    if (current && !seen.has(current)) {
+        list.push({ token: current, userId: (userProfile && userProfile.name) || '' });
+    }
+    return list;
+}
+
+// 单个账号签到
+async function checkinWithToken(token) {
+    try {
+        const res = await fetch(`${API_BASE}/v1/checkin/manual`, {
+            method: 'POST',
+            headers: {
+                'x-token': token,
+                'x-platform': 'nieta-app/web'
+            }
+        });
+        let data = null;
+        try {
+            data = await res.json();
+        } catch (e) {}
+        const message = (data && (data.message || data.detail)) || '';
+        if (res.ok) return { ok: true, already: false, message: message };
+        if (CHECKIN_ALREADY_RE.test(message)) return { ok: true, already: true, message: message };
+        return { ok: false, message: message || ('HTTP ' + res.status) };
+    } catch (error) {
+        return { ok: false, message: error.message };
+    }
+}
+
+let multiCheckinBusy = false;
+
+// 多账号签到的结果条：第一行是结论，第二行是明细
+function renderMultiCheckinStatus(head, detail, type) {
+    const el = document.getElementById('multi-checkin-status');
+    if (!el) return;
+    el.className = 'status ' + (type || '');
+    el.textContent = '';
+    const headEl = document.createElement('span');
+    headEl.className = 'multi-checkin-head';
+    headEl.textContent = head;
+    el.appendChild(headEl);
+    if (detail) {
+        const detailEl = document.createElement('span');
+        detailEl.className = 'multi-checkin-detail';
+        detailEl.textContent = detail;
+        el.appendChild(detailEl);
+    }
+}
+
+function setupMultiCheckin() {
+    const btn = document.getElementById('multi-checkin-btn');
+    if (!btn) return;
+
+    btn.addEventListener('click', async () => {
+        if (multiCheckinBusy) return;
+
+        const accounts = collectCheckinAccounts();
+        if (!accounts.length) {
+            renderMultiCheckinStatus('快捷登录里还没有保存的账号', '先在登录窗口里登录一次，账号就会留在这里', 'warning');
+            return;
+        }
+
+        multiCheckinBusy = true;
+        btn.disabled = true;
+        const originalLabel = btn.textContent.trim();
+        let okCount = 0;
+        let alreadyCount = 0;
+        const failed = [];
+
+        try {
+            for (let i = 0; i < accounts.length; i++) {
+                const acc = accounts[i];
+                const label = checkinAccountLabel(acc, i);
+                btn.textContent = `签到中 ${i + 1}/${accounts.length}…`;
+                renderMultiCheckinStatus('正在为 ' + label + ' 签到…', (i + 1) + ' / ' + accounts.length, '');
+
+                const result = await checkinWithToken(acc.token);
+                if (result.ok) {
+                    okCount++;
+                    if (result.already) alreadyCount++;
+                } else {
+                    failed.push(label + '（' + result.message + '）');
+                }
+            }
+
+            if (!failed.length) {
+                renderMultiCheckinStatus('✓ ' + okCount + ' 个账号签到成功', alreadyCount ? alreadyCount + ' 个今日已经签过' : '', 'success');
+                showToast('✓ ' + okCount + ' 个账号签到成功');
+            } else if (okCount > 0) {
+                renderMultiCheckinStatus(
+                    '✓ ' + okCount + ' 个账号签到成功',
+                    (alreadyCount ? alreadyCount + ' 个今日已经签过 · ' : '') + failed.length + ' 个失败：' + failed.join('、'),
+                    'warning'
+                );
+                showToast('✓ ' + okCount + ' 个账号签到成功 · ' + failed.length + ' 个失败');
+            } else {
+                renderMultiCheckinStatus('签到失败', failed.join('、'), 'error');
+                showToast('签到失败：' + failed.length + ' 个账号');
+            }
+        } finally {
+            multiCheckinBusy = false;
+            btn.disabled = false;
+            btn.textContent = originalLabel;
+        }
+    });
+}
+
 // ============ 数据统计 ============
 
 let currentStatsType = 'fans'; // 当前统计类型:fans, like, inherit
@@ -4863,6 +4994,7 @@ function init() {
     setupRanking();
     setupUUIDSearch();
     setupCheckin();
+    setupMultiCheckin();
     setupStats();
     setupGallery();
     setupCreations();
