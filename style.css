@@ -5298,6 +5298,11 @@ input[type="checkbox"] {
     color: var(--ok);
 }
 
+.coupon-item__gain--muted {
+    color: var(--muted);
+    font-weight: 520;
+}
+
 .coupon-state {
     display: inline-flex;
     align-items: center;

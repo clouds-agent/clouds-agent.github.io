@@ -4988,6 +4988,7 @@ const COUPON_SCAN_GAP = 50;
 const COUPON_REDEEM_GAP = 260;
 const COUPON_MAX_AGE_MS = 400 * 24 * 60 * 60 * 1000;
 const COUPON_DAREN_WEEKLY_CANDY = 50;
+const COUPON_DAREN_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const COUPON_SECTIONS = [
     { id: 'SEC_PUBLIC', label: '官方广播' },
     { id: 'SEC_INTERACTS', label: '互动通知' },
@@ -5142,6 +5143,22 @@ function couponIsDarenWeekly(text) {
     return /(每周|本周|周奖励|周常|这周|上周)/.test(text) || /糖豆奖励/.test(text);
 }
 
+function couponTimeMs(value) {
+    const parsed = Date.parse(String(value || '').replace(' ', 'T'));
+    return isNaN(parsed) ? 0 : parsed;
+}
+
+function couponDarenOutdated(item) {
+    if (!item || !item.assumed) {
+        return false;
+    }
+    const issued = couponTimeMs(item.ctime);
+    if (!issued) {
+        return false;
+    }
+    return Date.now() - issued > COUPON_DAREN_TTL_MS;
+}
+
 function couponNearKeyword(text, index, codeLength) {
     const prefix = text.slice(Math.max(0, index - 26), index);
     const lead = prefix.match(/(兑换码|兌換碼|激活码|cdkey|cdk|礼包码|专属码)([^A-Za-z0-9\n]{0,8})$/i);
@@ -5192,6 +5209,9 @@ function couponExtract(messages) {
                 ctime: msg.ctime || '',
                 msgUuid: msg.uuid || ''
             };
+            if (couponDarenOutdated(item)) {
+                continue;
+            }
             const prev = found.get(item.code);
             if (!prev) {
                 found.set(item.code, item);
@@ -5373,6 +5393,11 @@ function couponRenderRow(item) {
         gainEl.className = 'coupon-item__gain';
         gainEl.textContent = String(item.rewardMessage).slice(0, 40);
         body.appendChild(gainEl);
+    } else if (item.autoExpired) {
+        const noteEl = document.createElement('p');
+        noteEl.className = 'coupon-item__gain coupon-item__gain--muted';
+        noteEl.textContent = '超过一周有效期，自动标记为过期';
+        body.appendChild(noteEl);
     }
 
     li.appendChild(value);
@@ -5493,6 +5518,7 @@ function couponRender() {
         return;
     }
 
+    couponSweepDaren();
     const account = couponAccount();
     const codes = account ? Object.values(account.codes) : [];
     const scanned = Boolean(account && account.scannedAt);
@@ -5852,11 +5878,32 @@ async function couponFetchRedeem(code) {
     return { ok: false, status: res.status, detail: detail || raw || ('HTTP ' + res.status) };
 }
 
+function couponSweepDaren() {
+    const account = couponAccount();
+    if (!account) {
+        return false;
+    }
+    let changed = false;
+    Object.keys(account.codes).forEach(function (key) {
+        const entry = account.codes[key];
+        if (entry && entry.status === 'pending' && couponDarenOutdated(entry)) {
+            entry.status = 'expired';
+            entry.autoExpired = true;
+            changed = true;
+        }
+    });
+    if (changed) {
+        couponSaveVault();
+    }
+    return changed;
+}
+
 function couponMerge(found) {
     const account = couponAccount();
     if (!account) {
         return { added: 0, total: 0 };
     }
+    couponSweepDaren();
     let added = 0;
     found.forEach(function (item) {
         const prev = account.codes[item.code];
