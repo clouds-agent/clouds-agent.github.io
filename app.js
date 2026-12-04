@@ -4980,6 +4980,964 @@ function setupExport() {
     });
 }
 
+// ============ 兑换码仓库 ============
+
+const COUPON_STORE_KEY = 'neta_coupon_vault_v1';
+const COUPON_PAGE_SIZE = 100;
+const COUPON_SCAN_GAP = 50;
+const COUPON_REDEEM_GAP = 260;
+const COUPON_MAX_AGE_MS = 400 * 24 * 60 * 60 * 1000;
+const COUPON_SECTIONS = [
+    { id: 'SEC_PUBLIC', label: '官方广播' },
+    { id: 'SEC_INTERACTS', label: '互动通知' },
+    { id: 'SEC_SUBSCRIBE', label: '订阅更新' }
+];
+const COUPON_STATUS_TEXT = {
+    pending: '待兑换',
+    redeemed: '已使用',
+    used: '已使用',
+    expired: '已过期',
+    invalid: '无效',
+    failed: '兑换失败'
+};
+const COUPON_STATUS_CLASS = {
+    pending: '',
+    redeemed: 'coupon-state--ok',
+    used: 'coupon-state--muted',
+    expired: 'coupon-state--warn',
+    invalid: 'coupon-state--muted',
+    failed: 'coupon-state--err'
+};
+
+let couponVault = null;
+let couponScanning = false;
+let couponRedeeming = false;
+let couponConfirmOpen = false;
+let couponConfirmTargets = [];
+let couponClearArmed = false;
+let couponClearTimer = null;
+
+function couponSleep(ms) {
+    return new Promise(function (resolve) {
+        setTimeout(resolve, ms);
+    });
+}
+
+function couponLoadVault() {
+    try {
+        const raw = localStorage.getItem(COUPON_STORE_KEY);
+        const data = raw ? JSON.parse(raw) : null;
+        if (data && data.accounts && typeof data.accounts === 'object') {
+            return data;
+        }
+    } catch (error) {
+        console.warn('读取兑换码缓存失败', error);
+    }
+    return { v: 1, accounts: {} };
+}
+
+function couponSaveVault() {
+    try {
+        localStorage.setItem(COUPON_STORE_KEY, JSON.stringify(couponVault));
+    } catch (error) {
+        console.warn('保存兑换码缓存失败', error);
+    }
+}
+
+function couponTokenUuid() {
+    const token = getToken();
+    if (!token) {
+        return '';
+    }
+    try {
+        const part = token.split('.')[1];
+        if (!part) {
+            return '';
+        }
+        const json = atob(part.replace(/-/g, '+').replace(/_/g, '/'));
+        const payload = JSON.parse(json);
+        return payload.uuid || payload.user_uuid || payload.sub || '';
+    } catch (error) {
+        return '';
+    }
+}
+
+function couponAccountKey() {
+    if (!getToken()) {
+        return '';
+    }
+    return couponTokenUuid() || 'local';
+}
+
+function couponAccount() {
+    const key = couponAccountKey();
+    if (!key) {
+        return null;
+    }
+    if (!couponVault.accounts[key]) {
+        couponVault.accounts[key] = { codes: {} };
+    }
+    return couponVault.accounts[key];
+}
+
+function couponDateLabel(value) {
+    if (!value) {
+        return '';
+    }
+    const parsed = new Date(String(value).replace(' ', 'T'));
+    if (isNaN(parsed.getTime())) {
+        return String(value).slice(0, 10);
+    }
+    const month = String(parsed.getMonth() + 1).padStart(2, '0');
+    const day = String(parsed.getDate()).padStart(2, '0');
+    const now = new Date();
+    if (parsed.getFullYear() === now.getFullYear()) {
+        return month + '-' + day;
+    }
+    return parsed.getFullYear() + '-' + month + '-' + day;
+}
+
+function couponCodeTokens(text) {
+    const tokens = [];
+    const re = /(^|[^A-Za-z0-9])([A-Z0-9]{6})(?:-([A-Z0-9]{2,6}))?(?![A-Za-z0-9])/g;
+    let match;
+    while ((match = re.exec(text)) !== null) {
+        const start = match.index + match[1].length;
+        const code = match[3] ? match[2] + '-' + match[3] : match[2];
+        tokens.push({ code: code, index: start });
+        if (match[0].length === 0) {
+            re.lastIndex += 1;
+        }
+    }
+    return tokens;
+}
+
+function couponFindAmount(text, codeIndex) {
+    const before = text.slice(Math.max(0, codeIndex - 140), codeIndex);
+    const after = text.slice(codeIndex, codeIndex + 70);
+    const scan = function (source) {
+        const re = /([0-9]{1,6})\s*(电量|糖豆|電量)/g;
+        let match;
+        let last = null;
+        while ((match = re.exec(source)) !== null) {
+            const tail = source.slice(match.index + match[0].length);
+            if (/^\s*份/.test(tail)) {
+                continue;
+            }
+            last = {
+                amount: Number(match[1]),
+                unit: match[2] === '糖豆' ? '糖豆' : '电量'
+            };
+        }
+        return last;
+    };
+    return scan(before) || scan(after) || null;
+}
+
+function couponNearKeyword(text, index, codeLength) {
+    const prefix = text.slice(Math.max(0, index - 26), index);
+    const lead = prefix.match(/(兑换码|兌換碼|激活码|cdkey|cdk|礼包码|专属码)([^A-Za-z0-9\n]{0,8})$/i);
+    if (lead && !/稍|明天|之后|另行|公布|发放|待|即将|下周|下次/.test(lead[2])) {
+        return true;
+    }
+    const suffix = text.slice(index + codeLength, index + codeLength + 16);
+    if (/^[\s，,。、!！]*(是|为|即)?[^。；;\n]{0,6}(兑换码|兌換碼|激活码|cdkey|cdk|礼包码|专属码)/i.test(suffix)) {
+        return true;
+    }
+    return false;
+}
+
+function couponExtract(messages) {
+    const found = new Map();
+    for (let i = 0; i < messages.length; i++) {
+        const msg = messages[i];
+        const title = String(msg.title || '').trim();
+        const content = String(msg.content || '');
+        const text = title + '\n' + content;
+        if (!text.trim()) {
+            continue;
+        }
+        if (!/兑换码|兌換碼|激活码|cdkey|cdk|礼包码|专属码/i.test(text)) {
+            continue;
+        }
+        const tokens = couponCodeTokens(text);
+        for (let j = 0; j < tokens.length; j++) {
+            const token = tokens[j];
+            if (!couponNearKeyword(text, token.index, token.code.length)) {
+                continue;
+            }
+            if (/^[0-9]+$/.test(token.code)) {
+                continue;
+            }
+            const amount = couponFindAmount(text, token.index);
+            const item = {
+                code: token.code,
+                amount: amount ? amount.amount : null,
+                unit: amount ? amount.unit : '',
+                title: title || '官方消息',
+                ctime: msg.ctime || '',
+                msgUuid: msg.uuid || ''
+            };
+            const prev = found.get(item.code);
+            if (!prev) {
+                found.set(item.code, item);
+            } else {
+                if (!prev.amount && item.amount) {
+                    prev.amount = item.amount;
+                    prev.unit = item.unit;
+                }
+                if (!prev.title && item.title) {
+                    prev.title = item.title;
+                }
+                if (!prev.ctime && item.ctime) {
+                    prev.ctime = item.ctime;
+                }
+            }
+        }
+    }
+    return Array.from(found.values());
+}
+
+function couponGainText(item) {
+    if (item.gainAmount) {
+        return '已入账 ' + item.gainAmount + ' ' + (item.gainUnit || '电量');
+    }
+    return '';
+}
+
+function couponParseGain(message) {
+    const text = String(message || '');
+    const match = text.match(/([0-9]{1,6})\s*(电量|糖豆|電量)/);
+    if (!match) {
+        return null;
+    }
+    return { amount: Number(match[1]), unit: match[2] === '糖豆' ? '糖豆' : '电量' };
+}
+
+function couponClassify(detail) {
+    const text = String(detail || '');
+    if (/过期|失效|expired/i.test(text)) {
+        return 'expired';
+    }
+    if (/已兑换|已经兑换|已被兑换|已使用|已被使用|重复|限领|已经领取|已领取/i.test(text)) {
+        return 'used';
+    }
+    if (/没有发现|不存在|无效|不正确|not\s*found|invalid|错误/i.test(text)) {
+        return 'invalid';
+    }
+    return 'failed';
+}
+
+function couponShowNote(text) {
+    const note = document.getElementById('coupon-note');
+    if (!note) {
+        return;
+    }
+    if (!text) {
+        note.hidden = true;
+        note.textContent = '';
+        return;
+    }
+    note.hidden = false;
+    note.textContent = text;
+}
+
+function couponSetEmptyCopy(scanned) {
+    const empty = document.getElementById('coupon-empty');
+    if (!empty) {
+        return;
+    }
+    empty.innerHTML = '';
+    const icon = document.createElement('span');
+    icon.className = 'coupon-empty__icon';
+    icon.textContent = scanned ? '✧' : '✦';
+    icon.setAttribute('aria-hidden', 'true');
+    const text = document.createElement('p');
+    text.textContent = scanned ? '这次没翻到新的兑换码' : '还没有扫描过';
+    text.appendChild(document.createElement('br'));
+    const small = document.createElement('small');
+    small.textContent = scanned
+        ? '官方消息里的码都用过了，过几天再来扫一次'
+        : '点「开始扫描」，我把官方消息里的兑换码都翻出来';
+    text.appendChild(small);
+    empty.appendChild(icon);
+    empty.appendChild(text);
+}
+
+function couponCopyCode(code) {
+    const done = function () {
+        showToast('已复制 ' + code);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(code).then(done).catch(function () {
+            couponFallbackCopy(code, done);
+        });
+    } else {
+        couponFallbackCopy(code, done);
+    }
+}
+
+function couponFallbackCopy(text, done) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    try {
+        document.execCommand('copy');
+        done();
+    } catch (error) {
+        console.warn('复制失败', error);
+    }
+    document.body.removeChild(area);
+}
+
+function couponRenderRow(item) {
+    const li = document.createElement('li');
+    const done = item.status === 'redeemed' || item.status === 'used' || item.status === 'expired' || item.status === 'invalid';
+    li.className = 'coupon-item' + (done ? ' coupon-item--done' : '') + (item.amount ? '' : ' coupon-item--unknown');
+    if (item.busy) {
+        li.classList.add('coupon-item--busy');
+    }
+    li.dataset.code = item.code;
+
+    const value = document.createElement('div');
+    value.className = 'coupon-item__value';
+    const num = document.createElement('span');
+    num.className = 'coupon-item__num';
+    num.textContent = item.amount ? String(item.amount) : '—';
+    const unit = document.createElement('span');
+    unit.className = 'coupon-item__unit';
+    unit.textContent = item.amount ? item.unit : '待定';
+    value.appendChild(num);
+    value.appendChild(unit);
+
+    const body = document.createElement('div');
+    body.className = 'coupon-item__body';
+    const top = document.createElement('div');
+    top.className = 'coupon-item__top';
+    const code = document.createElement('button');
+    code.type = 'button';
+    code.className = 'coupon-item__code';
+    code.textContent = item.code;
+    code.title = '点击复制';
+    code.addEventListener('click', function () {
+        couponCopyCode(item.code);
+    });
+    const state = document.createElement('span');
+    state.className = 'coupon-state ' + (COUPON_STATUS_CLASS[item.status] || '');
+    state.textContent = item.busy ? '兑换中' : (COUPON_STATUS_TEXT[item.status] || '待兑换');
+    top.appendChild(code);
+    top.appendChild(state);
+
+    const src = document.createElement('p');
+    src.className = 'coupon-item__src';
+    const dateLabel = couponDateLabel(item.ctime);
+    src.textContent = (item.title || '官方消息') + (dateLabel ? ' · ' + dateLabel : '');
+
+    body.appendChild(top);
+    body.appendChild(src);
+
+    const gain = couponGainText(item);
+    if (gain) {
+        const gainEl = document.createElement('p');
+        gainEl.className = 'coupon-item__gain';
+        gainEl.textContent = gain;
+        body.appendChild(gainEl);
+    } else if (item.status === 'used' && item.rewardMessage) {
+        const gainEl = document.createElement('p');
+        gainEl.className = 'coupon-item__gain';
+        gainEl.textContent = String(item.rewardMessage).slice(0, 40);
+        body.appendChild(gainEl);
+    }
+
+    li.appendChild(value);
+    li.appendChild(body);
+
+    if (item.status === 'pending' || item.status === 'failed') {
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.className = 'coupon-item__btn';
+        action.textContent = '兑换';
+        action.disabled = couponRedeeming || couponScanning;
+        action.addEventListener('click', function () {
+            couponShowConfirm([item.code]);
+        });
+        li.appendChild(action);
+    }
+
+    return li;
+}
+
+function couponRender() {
+    const list = document.getElementById('coupon-list');
+    const empty = document.getElementById('coupon-empty');
+    const summary = document.getElementById('coupon-summary');
+    const foot = document.getElementById('coupon-foot');
+    if (!list || !empty || !summary || !foot) {
+        return;
+    }
+
+    const account = couponAccount();
+    const codes = account ? Object.values(account.codes) : [];
+    const scanned = Boolean(account && account.scannedAt);
+
+    if (!codes.length) {
+        list.hidden = true;
+        list.innerHTML = '';
+        summary.hidden = true;
+        summary.innerHTML = '';
+        foot.hidden = true;
+        empty.hidden = false;
+        couponSetEmptyCopy(scanned);
+        return;
+    }
+
+    empty.hidden = true;
+    list.hidden = false;
+    list.innerHTML = '';
+
+    const order = { pending: 0, failed: 1, redeemed: 2, used: 2, expired: 3, invalid: 3 };
+    const sorted = codes.slice().sort(function (a, b) {
+        const oa = order[a.status] === undefined ? 4 : order[a.status];
+        const ob = order[b.status] === undefined ? 4 : order[b.status];
+        if (oa !== ob) {
+            return oa - ob;
+        }
+        const ta = Date.parse(String(a.ctime || '').replace(' ', 'T')) || 0;
+        const tb = Date.parse(String(b.ctime || '').replace(' ', 'T')) || 0;
+        return tb - ta;
+    });
+
+    for (let i = 0; i < sorted.length; i++) {
+        list.appendChild(couponRenderRow(sorted[i]));
+    }
+
+    const pending = codes.filter(function (item) { return item.status === 'pending'; });
+    const used = codes.filter(function (item) { return item.status === 'redeemed' || item.status === 'used'; });
+    const gains = { 电量: 0, 糖豆: 0 };
+    used.forEach(function (item) {
+        if (item.gainAmount) {
+            const unit = item.gainUnit === '糖豆' ? '糖豆' : '电量';
+            gains[unit] += Number(item.gainAmount) || 0;
+        }
+    });
+
+    summary.hidden = false;
+    summary.innerHTML = '';
+    const chipPending = document.createElement('span');
+    chipPending.className = 'coupon-chip coupon-chip--accent';
+    chipPending.innerHTML = '待兑换 <b>' + pending.length + '</b>';
+    summary.appendChild(chipPending);
+
+    const chipUsed = document.createElement('span');
+    chipUsed.className = 'coupon-chip';
+    chipUsed.innerHTML = '已使用 <b>' + used.length + '</b>';
+    summary.appendChild(chipUsed);
+
+    if (gains.电量) {
+        const chipPower = document.createElement('span');
+        chipPower.className = 'coupon-chip';
+        chipPower.textContent = '⚡ ' + gains.电量 + ' 电量';
+        summary.appendChild(chipPower);
+    }
+    if (gains.糖豆) {
+        const chipBean = document.createElement('span');
+        chipBean.className = 'coupon-chip';
+        chipBean.textContent = '🍬 ' + gains.糖豆 + ' 糖豆';
+        summary.appendChild(chipBean);
+    }
+    if (!gains.电量 && !gains.糖豆) {
+        const chipTotal = document.createElement('span');
+        chipTotal.className = 'coupon-chip coupon-chip--plain';
+        chipTotal.textContent = '共 ' + codes.length + ' 个码';
+        summary.appendChild(chipTotal);
+    }
+
+    const scanBtn = document.getElementById('coupon-scan-btn');
+    if (scanBtn && !couponScanning) {
+        scanBtn.textContent = scanned ? '再扫一次' : '开始扫描';
+    }
+
+    foot.hidden = false;
+    const redeemAll = document.getElementById('coupon-redeem-all');
+    if (redeemAll) {
+        redeemAll.disabled = couponRedeeming || couponScanning || pending.length === 0;
+        if (!couponRedeeming) {
+            redeemAll.textContent = pending.length ? '兑换全部（' + pending.length + '）' : '没有待兑换的码';
+        }
+    }
+}
+
+function couponConfirmSummary(pending) {
+    let power = 0;
+    let bean = 0;
+    let unknown = 0;
+    pending.forEach(function (item) {
+        if (!item.amount) {
+            unknown += 1;
+            return;
+        }
+        if (item.unit === '糖豆') {
+            bean += Number(item.amount) || 0;
+        } else {
+            power += Number(item.amount) || 0;
+        }
+    });
+    const parts = [];
+    if (power) {
+        parts.push('⚡ ' + power + ' 电量');
+    }
+    if (bean) {
+        parts.push('🍬 ' + bean + ' 糖豆');
+    }
+    if (unknown) {
+        parts.push(unknown + ' 个数量待定');
+    }
+    return parts.join(' · ');
+}
+
+function couponShowConfirm(codes) {
+    const box = document.getElementById('coupon-confirm');
+    const text = document.getElementById('coupon-confirm-text');
+    const account = couponAccount();
+    if (!box || !text || !account) {
+        return;
+    }
+    const targets = codes.filter(function (code) {
+        return Boolean(account.codes[code]);
+    });
+    if (!targets.length) {
+        return;
+    }
+    if (targets.length === 1) {
+        const item = account.codes[targets[0]];
+        const gain = item.amount
+            ? '（' + (item.unit === '糖豆' ? '🍬 ' : '⚡ ') + item.amount + ' ' + item.unit + '）'
+            : '（数量待定）';
+        text.textContent = '将兑换 ' + targets[0] + gain + '，兑换后不可撤销，确认继续？';
+    } else {
+        const items = targets.map(function (code) { return account.codes[code]; });
+        const summary = couponConfirmSummary(items);
+        text.textContent = '将依次兑换 ' + targets.length + ' 个码' + (summary ? '：' + summary : '') + '。兑换后不可撤销，确认继续？';
+    }
+    couponConfirmTargets = targets;
+    box.hidden = false;
+    couponConfirmOpen = true;
+}
+
+function couponHideConfirm() {
+    const box = document.getElementById('coupon-confirm');
+    if (box) {
+        box.hidden = true;
+    }
+    couponConfirmOpen = false;
+}
+
+async function couponRedeemCodes(codes) {
+    if (couponRedeeming) {
+        return;
+    }
+    const token = getToken();
+    if (!token) {
+        couponShowNote('请先登录后再兑换');
+        return;
+    }
+    const account = couponAccount();
+    if (!account) {
+        couponShowNote('请先登录后再兑换');
+        return;
+    }
+    const targets = codes.filter(function (code) {
+        return account.codes[code] && account.codes[code].status !== 'redeemed';
+    });
+    if (!targets.length) {
+        return;
+    }
+
+    couponRedeeming = true;
+    couponHideConfirm();
+    couponShowNote('');
+    const scanBtn = document.getElementById('coupon-scan-btn');
+    const redeemAll = document.getElementById('coupon-redeem-all');
+    if (scanBtn) {
+        scanBtn.disabled = true;
+    }
+    if (redeemAll) {
+        redeemAll.disabled = true;
+    }
+
+    let success = 0;
+    let failed = 0;
+    let power = 0;
+    let bean = 0;
+
+    try {
+        for (let i = 0; i < targets.length; i++) {
+            const code = targets[i];
+            const item = account.codes[code];
+            item.busy = true;
+            couponRender();
+            if (redeemAll) {
+                redeemAll.textContent = '兑换中 ' + (i + 1) + '/' + targets.length + '…';
+            }
+
+            let result;
+            try {
+                result = await couponFetchRedeem(code);
+            } catch (error) {
+                item.busy = false;
+                item.status = 'failed';
+                item.failDetail = String(error && error.message ? error.message : error);
+                failed += 1;
+                couponSaveVault();
+                couponRender();
+                await couponSleep(COUPON_REDEEM_GAP);
+                continue;
+            }
+
+            item.busy = false;
+            if (result.ok) {
+                item.status = 'redeemed';
+                item.redeemedAt = Date.now();
+                item.couponName = result.data.coupon_name || '';
+                item.rewardMessage = result.data.reward_message || '';
+                const gain = couponParseGain(item.rewardMessage);
+                if (gain) {
+                    item.gainAmount = gain.amount;
+                    item.gainUnit = gain.unit;
+                    if (!item.amount) {
+                        item.amount = gain.amount;
+                        item.unit = gain.unit;
+                    }
+                } else if (item.amount) {
+                    item.gainAmount = item.amount;
+                    item.gainUnit = item.unit;
+                }
+                success += 1;
+                if (item.gainAmount) {
+                    if (item.gainUnit === '糖豆') {
+                        bean += Number(item.gainAmount) || 0;
+                    } else {
+                        power += Number(item.gainAmount) || 0;
+                    }
+                }
+            } else if (result.status === 403) {
+                couponShowNote('登录已失效，请重新登录后再兑换');
+                item.status = 'failed';
+                item.failDetail = result.detail;
+                failed += 1;
+                couponSaveVault();
+                couponRender();
+                break;
+            } else {
+                item.status = couponClassify(result.detail);
+                item.failDetail = result.detail;
+                item.redeemedAt = Date.now();
+                failed += 1;
+            }
+
+            couponSaveVault();
+            couponRender();
+            if (i < targets.length - 1) {
+                await couponSleep(COUPON_REDEEM_GAP);
+            }
+        }
+    } finally {
+        couponRedeeming = false;
+        if (scanBtn) {
+            scanBtn.disabled = false;
+        }
+        if (redeemAll) {
+            redeemAll.disabled = false;
+        }
+        couponRender();
+    }
+
+    const parts = [];
+    if (success) {
+        parts.push('✓ ' + success + ' 个兑换码成功');
+    }
+    if (power) {
+        parts.push(power + ' 电量');
+    }
+    if (bean) {
+        parts.push(bean + ' 糖豆');
+    }
+    if (failed) {
+        parts.push(failed + ' 个失败');
+    }
+    showToast(parts.join(' · ') || '没有可兑换的码');
+    if (failed && !success) {
+        couponShowNote('这次没能兑成，兑换码可能已经过期或被别人领走了');
+    }
+}
+
+async function couponFetchRedeem(code) {
+    const token = getToken();
+    const res = await fetch(API_BASE + '/v1/coupon/redeem', {
+        method: 'POST',
+        headers: {
+            'x-token': token,
+            'x-platform': 'nieta-app/web',
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ coupon_code: code })
+    });
+    const raw = await res.text();
+    let data = null;
+    try {
+        data = JSON.parse(raw);
+    } catch (error) {
+        data = null;
+    }
+    if (res.ok) {
+        return { ok: true, data: data || {} };
+    }
+    let detail = data && (data.detail || data.message);
+    if (detail && typeof detail !== 'string') {
+        detail = JSON.stringify(detail);
+    }
+    return { ok: false, status: res.status, detail: detail || raw || ('HTTP ' + res.status) };
+}
+
+function couponMerge(found) {
+    const account = couponAccount();
+    if (!account) {
+        return { added: 0, total: 0 };
+    }
+    let added = 0;
+    found.forEach(function (item) {
+        const prev = account.codes[item.code];
+        if (prev) {
+            if (!prev.amount && item.amount) {
+                prev.amount = item.amount;
+                prev.unit = item.unit;
+            }
+            if (!prev.title && item.title) {
+                prev.title = item.title;
+            }
+            if (!prev.ctime && item.ctime) {
+                prev.ctime = item.ctime;
+            }
+            if (!prev.msgUuid && item.msgUuid) {
+                prev.msgUuid = item.msgUuid;
+            }
+            return;
+        }
+        account.codes[item.code] = {
+            code: item.code,
+            amount: item.amount,
+            unit: item.unit,
+            title: item.title,
+            ctime: item.ctime,
+            msgUuid: item.msgUuid,
+            status: 'pending',
+            addedAt: Date.now()
+        };
+        added += 1;
+    });
+    couponSaveVault();
+    return { added: added, total: Object.keys(account.codes).length };
+}
+
+function couponSetScanning(active, label) {
+    couponScanning = active;
+    const btn = document.getElementById('coupon-scan-btn');
+    const progress = document.getElementById('coupon-progress');
+    const labelEl = document.getElementById('coupon-progress-label');
+    if (btn) {
+        btn.disabled = active;
+        if (active) {
+            btn.textContent = '扫描中…';
+        } else {
+            const acc = couponAccount();
+            btn.textContent = acc && acc.scannedAt ? '再扫一次' : '开始扫描';
+        }
+    }
+    if (progress) {
+        progress.hidden = !active;
+    }
+    if (labelEl && label) {
+        labelEl.textContent = label;
+    }
+    const empty = document.getElementById('coupon-empty');
+    if (active && empty) {
+        empty.hidden = true;
+    }
+}
+
+async function couponScan() {
+    if (couponScanning || couponRedeeming) {
+        return;
+    }
+    const token = getToken();
+    if (!token) {
+        couponShowNote('请先登录后再扫描');
+        return;
+    }
+    couponShowNote('');
+    couponHideConfirm();
+    couponSetScanning(true, '正在读取消息…');
+
+    const messages = new Map();
+    const cutoff = Date.now() - COUPON_MAX_AGE_MS;
+
+    try {
+        for (let s = 0; s < COUPON_SECTIONS.length; s++) {
+            const section = COUPON_SECTIONS[s];
+            let page = 0;
+            let stop = false;
+            while (!stop && page < 40) {
+                const labelEl = document.getElementById('coupon-progress-label');
+                if (labelEl) {
+                    labelEl.textContent = '正在读取' + section.label + ' · 第 ' + (page + 1) + ' 页';
+                }
+                const url = API_BASE + '/v1/message/message-list?section=' + section.id + '&page_index=' + page + '&page_size=' + COUPON_PAGE_SIZE;
+                const res = await fetch(url, {
+                    headers: {
+                        'x-token': token,
+                        'x-platform': 'nieta-app/web'
+                    }
+                });
+                if (res.status === 403) {
+                    throw new Error('登录已失效，请重新登录');
+                }
+                if (!res.ok) {
+                    throw new Error('消息接口返回 ' + res.status);
+                }
+                const data = await res.json();
+                const list = data.list || [];
+                for (let i = 0; i < list.length; i++) {
+                    if (!messages.has(list[i].uuid)) {
+                        messages.set(list[i].uuid, list[i]);
+                    }
+                }
+                if (list.length < COUPON_PAGE_SIZE) {
+                    stop = true;
+                } else {
+                    const oldest = list[list.length - 1];
+                    const parsed = Date.parse(String(oldest && oldest.ctime ? oldest.ctime : '').replace(' ', 'T'));
+                    if (parsed && parsed < cutoff) {
+                        stop = true;
+                    }
+                }
+                page += 1;
+                if (!stop) {
+                    await couponSleep(COUPON_SCAN_GAP);
+                }
+            }
+        }
+
+        const found = couponExtract(Array.from(messages.values()));
+        const account = couponAccount();
+        if (account) {
+            account.scannedAt = Date.now();
+        }
+        const merged = couponMerge(found);
+        couponRender();
+        if (merged.added) {
+            showToast('发现 ' + merged.added + ' 个新兑换码');
+        } else {
+            showToast('没有发现新的兑换码');
+        }
+    } catch (error) {
+        couponShowNote(error && error.message ? error.message : '扫描失败，请稍后再试');
+    } finally {
+        couponSetScanning(false);
+        couponRender();
+    }
+}
+
+function couponClearRecords() {
+    const account = couponAccount();
+    if (!account) {
+        return;
+    }
+    account.codes = {};
+    account.scannedAt = 0;
+    couponSaveVault();
+    couponHideConfirm();
+    couponRender();
+    showToast('已清空兑换码记录');
+}
+
+function setupCouponVault() {
+    couponVault = couponLoadVault();
+    couponRender();
+
+    const scanBtn = document.getElementById('coupon-scan-btn');
+    if (scanBtn) {
+        scanBtn.addEventListener('click', function () {
+            couponScan();
+        });
+    }
+
+    const redeemAll = document.getElementById('coupon-redeem-all');
+    if (redeemAll) {
+        redeemAll.addEventListener('click', function () {
+            const account = couponAccount();
+            if (!account || couponRedeeming) {
+                return;
+            }
+            const pending = Object.values(account.codes).filter(function (item) {
+                return item.status === 'pending';
+            });
+            if (!pending.length) {
+                couponShowNote('没有待兑换的码');
+                return;
+            }
+            couponShowConfirm(pending.map(function (item) { return item.code; }));
+        });
+    }
+
+    const confirmYes = document.getElementById('coupon-confirm-yes');
+    if (confirmYes) {
+        confirmYes.addEventListener('click', function () {
+            if (!couponConfirmTargets.length) {
+                couponHideConfirm();
+                return;
+            }
+            couponRedeemCodes(couponConfirmTargets.slice());
+        });
+    }
+
+    const confirmNo = document.getElementById('coupon-confirm-no');
+    if (confirmNo) {
+        confirmNo.addEventListener('click', function () {
+            couponHideConfirm();
+        });
+    }
+
+    const clearBtn = document.getElementById('coupon-clear');
+    if (clearBtn) {
+        clearBtn.addEventListener('click', function () {
+            if (!couponClearArmed) {
+                couponClearArmed = true;
+                clearBtn.textContent = '再点一次清空';
+                clearTimeout(couponClearTimer);
+                couponClearTimer = setTimeout(function () {
+                    couponClearArmed = false;
+                    clearBtn.textContent = '清空记录';
+                }, 2600);
+                return;
+            }
+            clearTimeout(couponClearTimer);
+            couponClearArmed = false;
+            clearBtn.textContent = '清空记录';
+            couponClearRecords();
+        });
+    }
+
+    document.querySelectorAll('.nav-link[data-page="tools"]').forEach(function (link) {
+        link.addEventListener('click', function () {
+            couponRender();
+        });
+    });
+}
+
 // ============ 初始化 ============
 
 function init() {
@@ -4996,6 +5954,7 @@ function init() {
     setupCheckin();
     setupMultiCheckin();
     setupStats();
+    setupCouponVault();
     setupGallery();
     setupCreations();
     setupExport();

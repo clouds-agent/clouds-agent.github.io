@@ -235,6 +235,45 @@
                     <canvas id="stats-chart"></canvas>
                 </div>
             </div>
+            <div class="card coupon-card" id="coupon-card">
+                <div class="coupon-head">
+                    <div class="coupon-head__main">
+                        <span class="coupon-head__icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M3 9.2V7.6c0-.9.7-1.6 1.6-1.6h14.8c.9 0 1.6.7 1.6 1.6v1.6a2.8 2.8 0 0 0 0 5.6v1.6c0 .9-.7 1.6-1.6 1.6H4.6c-.9 0-1.6-.7-1.6-1.6v-1.6a2.8 2.8 0 0 0 0-5.6Z" />
+                                <path d="M14.6 8.4v1.4M14.6 11.6v1.4M14.6 14.8v1.4" />
+                            </svg>
+                        </span>
+                        <div class="coupon-head__text">
+                            <h3>兑换码仓库</h3>
+                            <p class="coupon-head__hint">翻官方消息，认出电量 / 糖豆兑换码</p>
+                        </div>
+                    </div>
+                    <button id="coupon-scan-btn" class="btn btn-primary coupon-scan-btn" type="button">开始扫描</button>
+                </div>
+                <div class="coupon-progress" id="coupon-progress" hidden>
+                    <div class="coupon-progress__track"><span class="coupon-progress__fill"></span></div>
+                    <p class="coupon-progress__label" id="coupon-progress-label">正在读取消息…</p>
+                </div>
+                <div class="coupon-summary" id="coupon-summary" aria-live="polite" hidden></div>
+                <div class="coupon-note" id="coupon-note" hidden></div>
+                <div class="coupon-empty" id="coupon-empty">
+                    <span class="coupon-empty__icon" aria-hidden="true">✧</span>
+                    <p>还没有扫描过<br><small>点「开始扫描」，我把官方消息里的兑换码都翻出来</small></p>
+                </div>
+                <ul class="coupon-list" id="coupon-list" hidden></ul>
+                <div class="coupon-foot" id="coupon-foot" hidden>
+                    <button id="coupon-redeem-all" class="btn btn-primary coupon-btn" type="button">兑换全部</button>
+                    <button id="coupon-clear" class="btn coupon-ghost" type="button">清空记录</button>
+                </div>
+                <div class="coupon-confirm" id="coupon-confirm" hidden>
+                    <p class="coupon-confirm__text" id="coupon-confirm-text"></p>
+                    <div class="coupon-confirm__actions">
+                        <button id="coupon-confirm-yes" class="btn btn-primary coupon-btn" type="button">确认兑换</button>
+                        <button id="coupon-confirm-no" class="btn coupon-ghost" type="button">再想想</button>
+                    </div>
+                </div>
+            </div>
             <div class="card">
                 <h3>UUID 查询</h3>
                 <div class="search-box">
