@@ -5209,7 +5209,8 @@ input[type="checkbox"] {
     align-items: center;
     justify-content: center;
     gap: 0.12rem;
-    padding: 0.42rem 0.3rem;
+    padding: 0.42rem 0.5rem;
+    min-height: 4.1rem;
     border-radius: 10px;
     border: 1px dashed rgba(91, 140, 255, 0.36);
     background: linear-gradient(135deg, rgba(91, 157, 255, 0.18), rgba(255, 159, 196, 0.18));
@@ -5235,6 +5236,22 @@ input[type="checkbox"] {
     font-weight: 560;
     letter-spacing: 0.04em;
     opacity: 0.82;
+}
+
+.coupon-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.02rem 0.34rem;
+    border-radius: 999px;
+    border: 1px solid rgba(91, 140, 255, 0.22);
+    background: rgba(91, 157, 255, 0.12);
+    color: var(--accent-ink);
+    font-size: 0.56rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    line-height: 1.5;
+    white-space: nowrap;
+    opacity: 0.9;
 }
 
 .coupon-item__body {

@@ -4987,6 +4987,7 @@ const COUPON_PAGE_SIZE = 100;
 const COUPON_SCAN_GAP = 50;
 const COUPON_REDEEM_GAP = 260;
 const COUPON_MAX_AGE_MS = 400 * 24 * 60 * 60 * 1000;
+const COUPON_DAREN_WEEKLY_CANDY = 50;
 const COUPON_SECTIONS = [
     { id: 'SEC_PUBLIC', label: '官方广播' },
     { id: 'SEC_INTERACTS', label: '互动通知' },
@@ -5134,6 +5135,13 @@ function couponFindAmount(text, codeIndex) {
     return scan(before) || scan(after) || null;
 }
 
+function couponIsDarenWeekly(text) {
+    if (!/捏达人/.test(text)) {
+        return false;
+    }
+    return /(每周|本周|周奖励|周常|这周|上周)/.test(text) || /糖豆奖励/.test(text);
+}
+
 function couponNearKeyword(text, index, codeLength) {
     const prefix = text.slice(Math.max(0, index - 26), index);
     const lead = prefix.match(/(兑换码|兌換碼|激活码|cdkey|cdk|礼包码|专属码)([^A-Za-z0-9\n]{0,8})$/i);
@@ -5169,11 +5177,17 @@ function couponExtract(messages) {
             if (/^[0-9]+$/.test(token.code)) {
                 continue;
             }
-            const amount = couponFindAmount(text, token.index);
+            let amount = couponFindAmount(text, token.index);
+            let assumed = false;
+            if (!amount && couponIsDarenWeekly(text)) {
+                amount = { amount: COUPON_DAREN_WEEKLY_CANDY, unit: '糖豆' };
+                assumed = true;
+            }
             const item = {
                 code: token.code,
                 amount: amount ? amount.amount : null,
                 unit: amount ? amount.unit : '',
+                assumed: assumed,
                 title: title || '官方消息',
                 ctime: msg.ctime || '',
                 msgUuid: msg.uuid || ''
@@ -5185,6 +5199,7 @@ function couponExtract(messages) {
                 if (!prev.amount && item.amount) {
                     prev.amount = item.amount;
                     prev.unit = item.unit;
+                    prev.assumed = item.assumed;
                 }
                 if (!prev.title && item.title) {
                     prev.title = item.title;
@@ -5313,6 +5328,13 @@ function couponRenderRow(item) {
     unit.textContent = item.amount ? item.unit : '待定';
     value.appendChild(num);
     value.appendChild(unit);
+    if (item.assumed) {
+        const tag = document.createElement('span');
+        tag.className = 'coupon-tag';
+        tag.textContent = '周奖励';
+        tag.title = '捏达人每周糖豆奖励固定 ' + COUPON_DAREN_WEEKLY_CANDY + ' 糖豆';
+        value.appendChild(tag);
+    }
 
     const body = document.createElement('div');
     body.className = 'coupon-item__body';
@@ -5609,7 +5631,7 @@ function couponShowConfirm(codes) {
     if (targets.length === 1) {
         const item = account.codes[targets[0]];
         const gain = item.amount
-            ? '（' + (item.unit === '糖豆' ? '🍬 ' : '⚡ ') + item.amount + ' ' + item.unit + '）'
+            ? '（' + (item.unit === '糖豆' ? '🍬 ' : '⚡ ') + item.amount + ' ' + item.unit + (item.assumed ? ' · 捏达人周奖励' : '') + '）'
             : '（数量待定）';
         text.textContent = '将兑换 ' + targets[0] + gain + '，兑换后不可撤销，确认继续？';
     } else {
@@ -5842,6 +5864,7 @@ function couponMerge(found) {
             if (!prev.amount && item.amount) {
                 prev.amount = item.amount;
                 prev.unit = item.unit;
+                prev.assumed = Boolean(item.assumed);
             }
             if (!prev.title && item.title) {
                 prev.title = item.title;
@@ -5858,6 +5881,7 @@ function couponMerge(found) {
             code: item.code,
             amount: item.amount,
             unit: item.unit,
+            assumed: Boolean(item.assumed),
             title: item.title,
             ctime: item.ctime,
             msgUuid: item.msgUuid,
