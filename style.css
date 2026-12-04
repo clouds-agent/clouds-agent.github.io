@@ -5066,6 +5066,63 @@ input[type="checkbox"] {
     font-weight: 700;
 }
 
+.coupon-gain {
+    margin-top: 0.85rem;
+    padding: 0.7rem 0.85rem;
+    border-radius: var(--r-sm);
+    border: 1px solid rgba(52, 190, 141, 0.24);
+    background: linear-gradient(118deg, rgba(92, 212, 168, 0.16), rgba(120, 172, 255, 0.12));
+    display: grid;
+    gap: 0.34rem;
+}
+
+.coupon-gain__row {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    font-size: 0.8rem;
+    color: var(--ink-2);
+}
+
+.coupon-gain__label {
+    font-weight: 620;
+    letter-spacing: 0.02em;
+}
+
+.coupon-gain__value {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.55rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.coupon-gain__value span {
+    white-space: nowrap;
+}
+
+.coupon-gain__power {
+    color: #3a68d8;
+}
+
+.coupon-gain__candy {
+    color: #cf4f8b;
+}
+
+.coupon-gain__meta {
+    margin-left: auto;
+    font-size: 0.72rem;
+    color: var(--muted);
+    white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+    .coupon-gain__meta {
+        margin-left: 0;
+    }
+}
+
 .coupon-note {
     margin-top: 0.85rem;
     padding: 0.55rem 0.75rem;
