@@ -6835,6 +6835,9 @@ async function loadDanbooruPage(page) {
 
     // 2) 实时接口被拦（Cloudflare 挑战 / 断网）时走同源快照，本地检索标签
     try {
+        if (!danbooruSnapshotPosts && statusEl) {
+            statusEl.textContent = '正在载入离线快照（首次约 1.4MB）…';
+        }
         await loadDanbooruSnapshot();
         danbooruResultMode = 'snapshot';
 
