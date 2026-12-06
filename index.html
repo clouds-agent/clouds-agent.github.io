@@ -388,6 +388,9 @@
                     <div id="danbooru-post-count" class="danbooru-count"></div>
                 </div>
 
+                <!-- 离线快照提示（原站被 Cloudflare 拦截时出现） -->
+                <div id="danbooru-source-note" class="danbooru-source-note" hidden></div>
+
                 <!-- 图片网格 -->
                 <div id="danbooru-grid" class="danbooru-grid"></div>
 
@@ -477,7 +480,10 @@
                 <button class="modal-close" onclick="closeDanbooruDetailModal()" aria-label="关闭">×</button>
             </div>
             <div class="danbooru-detail-body">
-                <img id="detail-image" src="" alt="Detail" referrerpolicy="no-referrer-when-downgrade" />
+                <div class="danbooru-detail-media" id="detail-media" data-state="loading">
+                    <img id="detail-image" src="" alt="Detail" referrerpolicy="no-referrer-when-downgrade" />
+                    <div class="danbooru-detail-media__hint"><span class="danbooru-detail-media__pill" id="detail-media-hint">大图加载中…</span></div>
+                </div>
                 <div id="detail-status" class="status"></div>
 
                 <div class="detail-info-grid">

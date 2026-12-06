@@ -6412,21 +6412,43 @@ let danbooruAllPosts = [];
 const DANBOoru_POSTS_PER_PAGE = 20;
 const DANBOORU_MAX_POSTS = 200;
 
+// —— 离线快照兜底 ——
+// safebooru.donmai.us 在部分网络会被 Cloudflare 的托管挑战挡住（403 + cf-mitigated: challenge），
+// 浏览器里就表现为「加载失败:Failed to fetch」。这种情况下改用同源的 danbooru-cache.json 快照，
+// 图片仍直连 safebooru.org（danbooru 镜像，标签体系一致）。
+const DANBOORU_LIVE_TIMEOUT = 6000;
+const DANBOORU_SNAPSHOT_URL = 'danbooru-cache.json';
+const DANBOORU_ORIGIN = 'https://safebooru.donmai.us';
+const DANBOORU_MIRROR = 'https://safebooru.org';
+let danbooruLiveState = 'unknown';    // unknown | live | snapshot
+let danbooruResultMode = 'live';      // 当前这批结果来自 live 还是 snapshot
+let danbooruSnapshotRaw = null;
+let danbooruSnapshotPromise = null;
+let danbooruSnapshotPosts = null;
+const danbooruPostIndex = new Map();  // id -> post，快照模式下详情弹窗直接查这里
+
 // 已选词条管理
 let selectedTagsSet = new Set();
 
 // 搜索图片(使用 Safebooru API,国内可访问)
 async function searchDanbooruPosts(tags, page = 1) {
-    const response = await fetch(
-        `https://safebooru.donmai.us/posts.json?tags=${tags.join('+')}&limit=${DANBOoru_POSTS_PER_PAGE}&page=${page}`
-    );
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), DANBOORU_LIVE_TIMEOUT);
+    try {
+        const response = await fetch(
+            `https://safebooru.donmai.us/posts.json?tags=${tags.join('+')}&limit=${DANBOoru_POSTS_PER_PAGE}&page=${page}`,
+            { signal: controller.signal }
+        );
 
-    if (!response.ok) {
-        throw new Error(`API 请求失败:${response.status}`);
+        if (!response.ok) {
+            throw new Error(`API 请求失败:${response.status}`);
+        }
+
+        const posts = await response.json();
+        return posts;
+    } finally {
+        clearTimeout(timer);
     }
-
-    const posts = await response.json();
-    return posts;
 }
 
 // 获取帖子详情
@@ -6442,22 +6464,117 @@ async function getPostDetail(postId) {
     return await response.json();
 }
 
+// 快照行 -> 与 danbooru API 同形的 post 对象
+// 行结构：[id, dir, hash, ext, width, height, rating, hasSample, tags]
+function danbooruSnapshotToPost(row) {
+    const [id, dir, hash, ext, w, h, rating, hasSample, tags] = row;
+    const file = `${DANBOORU_MIRROR}/images/${dir}/${hash}.${ext}`;
+    const sample = hasSample ? `${DANBOORU_MIRROR}/samples/${dir}/sample_${hash}.jpg` : file;
+    return {
+        id,
+        preview_file_url: `${DANBOORU_MIRROR}/thumbnails/${dir}/thumbnail_${hash}.jpg`,
+        sample_file_url: sample,
+        large_file_url: sample,
+        file_url: file,
+        image_width: w,
+        image_height: h,
+        rating,
+        score: null,
+        fav_count: 0,
+        tag_string_general: tags,
+        _snapshot: true
+    };
+}
+
+async function loadDanbooruSnapshot() {
+    if (danbooruSnapshotPosts) return danbooruSnapshotPosts;
+    if (danbooruSnapshotPromise) return danbooruSnapshotPromise;
+    danbooruSnapshotPromise = (async () => {
+        const res = await fetch(DANBOORU_SNAPSHOT_URL, { cache: 'no-cache' });
+        if (!res.ok) throw new Error(`快照请求失败:${res.status}`);
+        danbooruSnapshotRaw = await res.json();
+        danbooruSnapshotPosts = (danbooruSnapshotRaw.posts || []).map(danbooruSnapshotToPost);
+        return danbooruSnapshotPosts;
+    })();
+    try {
+        return await danbooruSnapshotPromise;
+    } catch (e) {
+        danbooruSnapshotPromise = null;
+        throw e;
+    }
+}
+
+// 在快照里做本地标签检索：空格分隔、多个标签取交集、-tag 排除、rating:xxx 限定分级
+function danbooruSnapshotSearch(tags) {
+    const include = [];
+    const exclude = [];
+    const ratings = [];
+    for (const rawTag of tags) {
+        const t = String(rawTag || '').trim().toLowerCase();
+        if (!t) continue;
+        if (t.startsWith('rating:')) { ratings.push(t.slice(7)); continue; }
+        if (t.startsWith('-')) exclude.push(t.slice(1));
+        else include.push(t);
+    }
+    const posts = danbooruSnapshotPosts || [];
+    return posts.filter(post => {
+        const text = post._tagText || (post._tagText = ` ${post.tag_string_general} `);
+        if (ratings.length) {
+            const ok = ratings.some(r => post.rating === (r === 'safe' ? 's' : r.charAt(0)) || post.rating === r.charAt(0));
+            if (!ok) return false;
+        }
+        for (const t of include) {
+            if (!text.includes(` ${t} `)) return false;
+        }
+        for (const t of exclude) {
+            if (text.includes(` ${t} `)) return false;
+        }
+        return true;
+    });
+}
+
+function danbooruSnapshotNote(matched) {
+    const note = document.getElementById('danbooru-source-note');
+    if (!note) return;
+    if (danbooruResultMode !== 'snapshot' || !danbooruSnapshotRaw) {
+        note.hidden = true;
+        note.innerHTML = '';
+        return;
+    }
+    const when = new Date(danbooruSnapshotRaw.updated || Date.now());
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = isNaN(when.getTime())
+        ? '未知时间'
+        : `${pad(when.getMonth() + 1)}-${pad(when.getDate())} ${pad(when.getHours())}:${pad(when.getMinutes())}`;
+    const total = (danbooruSnapshotRaw.posts || []).length;
+    const matchedText = typeof matched === 'number' ? ` · 匹配 ${matched} 张` : '';
+    const originUrl = `${DANBOORU_ORIGIN}/posts?tags=${encodeURIComponent(danbooruCurrentTags.join(' '))}`;
+    note.innerHTML = `<span class="danbooru-source-note__dot"></span><span class="danbooru-source-note__text">原站接口被 Cloudflare 拦截，已切到离线快照 · ${stamp} 更新 · 共 ${total} 张${matchedText}</span><a class="danbooru-source-note__link" href="${originUrl}" target="_blank" rel="noopener">去原站试试</a>`;
+    note.hidden = false;
+}
+
 // 渲染图片网格
 function renderPostGrid(posts) {
     const grid = document.getElementById('danbooru-grid');
     if (!grid) return;
 
     grid.innerHTML = '';
+    danbooruPostIndex.clear();
 
     posts.forEach(post => {
+        danbooruPostIndex.set(post.id, post);
+
         const item = document.createElement('div');
         item.className = 'danbooru-item';
+        item.dataset.postId = post.id;
 
         const img = document.createElement('img');
         img.src = post.preview_file_url || post.file_url;
-        img.alt = post.tag_string_general;
+        img.alt = (post.tag_string_general || '').split(' ').slice(0, 8).join(' ');
         img.loading = 'lazy';
+        img.decoding = 'async';
         img.referrerPolicy = 'no-referrer-when-downgrade';
+        img.addEventListener('error', () => item.classList.add('danbooru-item--broken'));
         img.addEventListener('click', () => showPostDetailModal(post.id));
 
         item.appendChild(img);
@@ -6486,20 +6603,34 @@ async function showPostDetailModal(postId) {
     modal.style.display = 'block';
     statusEl.textContent = '加载详情中...';
 
-    // 清空旧图片
-    document.getElementById('detail-image').src = '';
+    // 清空旧图片 + 回到「加载中」占位（原站样图常常要好几秒才回来）
+    const detailImg = document.getElementById('detail-image');
+    const detailMedia = document.getElementById('detail-media');
+    const detailHint = document.getElementById('detail-media-hint');
+    if (detailMedia) detailMedia.dataset.state = 'loading';
+    if (detailHint) detailHint.textContent = '大图加载中…';
+    detailImg.src = '';
 
     try {
-        const post = await getPostDetail(postId);
+        const cachedPost = danbooruResultMode === 'snapshot' ? danbooruPostIndex.get(postId) : null;
+        const post = cachedPost || await getPostDetail(postId);
 
         // 大图片
-        document.getElementById('detail-image').src = post.large_file_url || post.file_url;
+        const bigSrc = post.large_file_url || post.file_url;
+        if (detailMedia && bigSrc) {
+            detailImg.onload = () => { detailMedia.dataset.state = 'ready'; };
+            detailImg.onerror = () => {
+                detailMedia.dataset.state = 'error';
+                if (detailHint) detailHint.textContent = '大图加载失败，可以点「打开原链接」去原站看';
+            };
+        }
+        detailImg.src = bigSrc;
 
         // 信息
         document.getElementById('detail-id').textContent = post.id;
         document.getElementById('detail-resolution').textContent = `${post.image_width}x${post.image_height}`;
-        document.getElementById('detail-score').textContent = post.score;
-        document.getElementById('detail-favs').textContent = post.fav_count || 0;
+        document.getElementById('detail-score').textContent = post.score ?? '—';
+        document.getElementById('detail-favs').textContent = post.fav_count || (post._snapshot ? '—' : 0);
 
         // 标签分类(按顺序:画师、角色、版权、一般、元标签)
         const categories = [
@@ -6584,7 +6715,10 @@ async function showPostDetailModal(postId) {
 
         // 原链接
         document.getElementById('open-danbooru-btn').onclick = () => {
-            window.open(`https://safebooru.donmai.us/posts/${post.id}`, '_blank');
+            const url = post._snapshot
+                ? `${DANBOORU_MIRROR}/index.php?page=post&s=view&id=${post.id}`
+                : `${DANBOORU_ORIGIN}/posts/${post.id}`;
+            window.open(url, '_blank');
         };
 
         statusEl.textContent = '';
@@ -6665,41 +6799,74 @@ function closeDanbooruDetailModal() {
     }
 }
 
-// 更新分页 UI
-function updateDanbooruPagination() {
-    const pageEl = document.getElementById('danbooru-current-page');
-    const inputEl = document.getElementById('danbooru-page-input');
-    const countEl = document.getElementById('danbooru-post-count');
-
-    if (pageEl) pageEl.textContent = danbooruCurrentPage;
-    if (inputEl) inputEl.value = danbooruCurrentPage;
-    if (countEl) countEl.textContent = `第 ${danbooruCurrentPage} 页`;
-}
+// 分页 UI 统一在日本段后面的 updateDanbooruPagination 里维护
 
 // 加载指定页(严格分页,只显示当前页)
 async function loadDanbooruPage(page) {
     if (page < 1) page = 1;
 
     const statusEl = document.getElementById('danbooru-status');
+    if (statusEl) statusEl.textContent = '加载中…';
 
+    // 1) 先试实时接口（网络允许时和以前完全一样）
+    if (danbooruLiveState !== 'snapshot') {
+        try {
+            const posts = await searchDanbooruPosts(danbooruCurrentTags, page);
+            danbooruLiveState = 'live';
+            danbooruResultMode = 'live';
+
+            if (posts.length === 0) {
+                if (statusEl) statusEl.textContent = '';
+                showToast('已经是最后一页了');
+                return;
+            }
+
+            danbooruCurrentPage = page;
+            renderPostGrid(posts);
+            updateDanbooruPagination();
+            if (statusEl) statusEl.textContent = '';
+            danbooruSnapshotNote();
+            return;
+        } catch (e) {
+            console.warn('D 站实时接口不可用，改用离线快照：', e);
+            danbooruLiveState = 'snapshot';
+        }
+    }
+
+    // 2) 实时接口被拦（Cloudflare 挑战 / 断网）时走同源快照，本地检索标签
     try {
-        const posts = await searchDanbooruPosts(danbooruCurrentTags, page);
+        await loadDanbooruSnapshot();
+        danbooruResultMode = 'snapshot';
 
-        if (posts.length === 0) {
-            showToast('已经是最后一页了');
+        const matched = danbooruSnapshotSearch(danbooruCurrentTags);
+        const capped = matched.slice(0, DANBOORU_MAX_POSTS);
+        const start = (page - 1) * DANBOoru_POSTS_PER_PAGE;
+        const slice = capped.slice(start, start + DANBOoru_POSTS_PER_PAGE);
+
+        if (slice.length === 0) {
+            if (statusEl) statusEl.textContent = '';
+            if (page === 1) {
+                renderPostGrid([]);
+                danbooruCurrentPage = 1;
+                updateDanbooruPagination();
+                updateDanbooruEmptyState();
+                danbooruSnapshotNote(matched.length);
+                if (statusEl) statusEl.textContent = '离线快照里没有匹配的图，试试别的标签';
+            } else {
+                showToast('已经是最后一页了');
+            }
             return;
         }
 
-        // 只保留当前页(严格分页)
         danbooruCurrentPage = page;
-
-        // 渲染
-        renderPostGrid(posts);
+        renderPostGrid(slice);
         updateDanbooruPagination();
-
+        if (statusEl) statusEl.textContent = '';
+        danbooruSnapshotNote(matched.length);
+        updateDanbooruEmptyState();
     } catch (e) {
         console.error('加载失败:', e);
-        statusEl.textContent = `加载失败:${e.message}`;
+        if (statusEl) statusEl.textContent = `加载失败:${e.message}`;
     }
 }
 
@@ -6807,6 +6974,19 @@ function updateDanbooruPagination() {
     const prevBtn = document.getElementById('danbooru-prev-btn');
     const nextBtn = document.getElementById('danbooru-next-btn');
 
+    // 页码文字 / 输入框 / 总数（原先只在被覆盖的旧版函数里更新，页面实际不刷新）
+    const pageEl = document.getElementById('danbooru-current-page');
+    const inputEl = document.getElementById('danbooru-page-input');
+    const countEl = document.getElementById('danbooru-post-count');
+    if (pageEl) pageEl.textContent = danbooruCurrentPage;
+    if (inputEl) inputEl.value = danbooruCurrentPage;
+    if (countEl) {
+        const total = danbooruResultMode === 'snapshot' ? danbooruSnapshotSearch(danbooruCurrentTags).length : 0;
+        countEl.textContent = total
+            ? `第 ${danbooruCurrentPage} 页 · 共 ${Math.min(total, DANBOORU_MAX_POSTS)} 张`
+            : `第 ${danbooruCurrentPage} 页`;
+    }
+
     if (!numbersContainer) return;
 
     numbersContainer.innerHTML = '';
@@ -6847,10 +7027,10 @@ function updateDanbooruEmptyState() {
 
     if (!emptyState || !grid) return;
 
-    // 没有搜索结果且没有标签时显示空状态
-    if (danbooruCurrentTags.length === 0 && grid.children.length === 0) {
+    // 网格空着就露出空状态（首屏没搜索、或搜了半天没有结果）
+    if (grid.children.length === 0) {
         emptyState.classList.add('show');
-        if (status) status.textContent = '';
+        if (status && danbooruCurrentTags.length === 0) status.textContent = '';
     } else {
         emptyState.classList.remove('show');
     }
