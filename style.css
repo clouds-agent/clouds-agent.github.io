@@ -2865,6 +2865,22 @@ input[type="checkbox"] {
     overflow-wrap: anywhere;
 }
 
+.danbooru-source-note__links {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.75rem;
+    flex: 0 0 auto;
+}
+
+.danbooru-source-note__link--btn {
+    background: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    font-weight: 560;
+    cursor: pointer;
+}
+
 .danbooru-source-note__link {
     flex: 0 0 auto;
     font-weight: 600;

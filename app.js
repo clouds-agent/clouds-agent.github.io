@@ -6549,8 +6549,16 @@ function danbooruSnapshotNote(matched) {
     const total = (danbooruSnapshotRaw.posts || []).length;
     const matchedText = typeof matched === 'number' ? ` · 匹配 ${matched} 张` : '';
     const originUrl = `${DANBOORU_ORIGIN}/posts?tags=${encodeURIComponent(danbooruCurrentTags.join(' '))}`;
-    note.innerHTML = `<span class="danbooru-source-note__dot"></span><span class="danbooru-source-note__text">原站接口被 Cloudflare 拦截，已切到离线快照 · ${stamp} 更新 · 共 ${total} 张${matchedText}</span><a class="danbooru-source-note__link" href="${originUrl}" target="_blank" rel="noopener">去原站试试</a>`;
+    note.innerHTML = `<span class="danbooru-source-note__dot"></span><span class="danbooru-source-note__text">原站接口被 Cloudflare 拦截，已切到离线快照 · ${stamp} 更新 · 共 ${total} 张${matchedText}</span><span class="danbooru-source-note__links"><a class="danbooru-source-note__link" href="${originUrl}" target="_blank" rel="noopener">去原站试试</a><button type="button" class="danbooru-source-note__link danbooru-source-note__link--btn" id="danbooru-retry-live">重试实时接口</button></span>`;
     note.hidden = false;
+    const retryBtn = note.querySelector('#danbooru-retry-live');
+    if (retryBtn) retryBtn.addEventListener('click', retryDanbooruLive);
+}
+
+// 网络恢复时手动重试一次实时接口（快照仍留在内存里，失败也能秒回列表）
+function retryDanbooruLive() {
+    danbooruLiveState = 'unknown';
+    loadDanbooruPage(1);
 }
 
 // 渲染图片网格
