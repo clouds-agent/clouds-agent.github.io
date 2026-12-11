@@ -4989,6 +4989,7 @@ const COUPON_REDEEM_GAP = 260;
 const COUPON_MAX_AGE_MS = 400 * 24 * 60 * 60 * 1000;
 const COUPON_DAREN_WEEKLY_CANDY = 50;
 const COUPON_DAREN_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const COUPON_TEXT_LIMIT = 4000;
 const COUPON_SECTIONS = [
     { id: 'SEC_PUBLIC', label: '官方广播' },
     { id: 'SEC_INTERACTS', label: '互动通知' },
@@ -5175,6 +5176,38 @@ function couponNearKeyword(text, index, codeLength) {
     return false;
 }
 
+// 把消息正文里的 HTML 压成纯文本（保留段落/换行），用于「详情」里展示原文
+function couponPlainText(title, content, limit) {
+    const cap = limit === 0 ? Infinity : (limit || COUPON_TEXT_LIMIT);
+    const raw = String(content || '');
+    const withBreaks = raw
+        .replace(/<\s*br\s*\/?\s*>/gi, '\n')
+        .replace(/<\s*\/\s*(p|div|li|tr|h[1-6]|blockquote)\s*>/gi, '\n')
+        .replace(/<\s*(p|div|li|tr|h[1-6]|blockquote)[^>]*>/gi, '\n')
+        .replace(/<[^>]+>/g, '');
+    const decoded = withBreaks
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;|&apos;/gi, "'")
+        .replace(/&mdash;/gi, '—')
+        .replace(/&amp;/gi, '&');
+    const lines = decoded
+        .replace(/\r\n?/g, '\n')
+        .split('\n')
+        .map(function (line) { return line.replace(/[ \t]+$/g, ''); });
+    const body = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    const head = String(title || '').trim();
+    if (!head) {
+        return body.slice(0, cap);
+    }
+    if (body.indexOf(head) === 0) {
+        return body.slice(0, cap);
+    }
+    return (head + '\n' + body).slice(0, cap);
+}
+
 function couponExtract(messages) {
     const found = new Map();
     for (let i = 0; i < messages.length; i++) {
@@ -5188,17 +5221,20 @@ function couponExtract(messages) {
         if (!/兑换码|兌換碼|激活码|cdkey|cdk|礼包码|专属码/i.test(text)) {
             continue;
         }
-        const tokens = couponCodeTokens(text);
+        // 识别与金额提取都跑在「纯文本」上：HTML 标签会插在关键词和码中间，让近邻判定失败
+        const plainFull = couponPlainText(title, content, 0);
+        const plain = plainFull.slice(0, COUPON_TEXT_LIMIT);
+        const tokens = couponCodeTokens(plainFull);
         for (let j = 0; j < tokens.length; j++) {
             const token = tokens[j];
-            if (!couponNearKeyword(text, token.index, token.code.length)) {
+            if (!couponNearKeyword(plainFull, token.index, token.code.length)) {
                 continue;
             }
             if (/^[0-9]+$/.test(token.code)) {
                 continue;
             }
-            const daren = couponIsDarenWeekly(text);
-            let amount = couponFindAmount(text, token.index);
+            const daren = couponIsDarenWeekly(plainFull);
+            let amount = couponFindAmount(plainFull, token.index);
             let assumed = false;
             if (!amount && daren) {
                 amount = { amount: COUPON_DAREN_WEEKLY_CANDY, unit: '糖豆' };
@@ -5212,7 +5248,8 @@ function couponExtract(messages) {
                 daren: daren,
                 title: title || '官方消息',
                 ctime: msg.ctime || '',
-                msgUuid: msg.uuid || ''
+                msgUuid: msg.uuid || '',
+                text: plain
             };
             if (couponDarenOutdated(item)) {
                 continue;
@@ -5234,6 +5271,9 @@ function couponExtract(messages) {
                 }
                 if (!prev.daren && item.daren) {
                     prev.daren = true;
+                }
+                if (!prev.text && item.text) {
+                    prev.text = item.text;
                 }
             }
         }
@@ -5379,7 +5419,16 @@ function couponRenderRow(item) {
     const state = document.createElement('span');
     state.className = 'coupon-state ' + (COUPON_STATUS_CLASS[item.status] || '');
     state.textContent = item.busy ? '兑换中' : (COUPON_STATUS_TEXT[item.status] || '待兑换');
+    const detail = document.createElement('button');
+    detail.type = 'button';
+    detail.className = 'coupon-item__detail';
+    detail.textContent = '详情';
+    detail.title = '查看这条兑换码所在的完整消息';
+    detail.addEventListener('click', function () {
+        couponShowDetail(item.code);
+    });
     top.appendChild(code);
+    top.appendChild(detail);
     top.appendChild(state);
 
     const src = document.createElement('p');
@@ -5424,6 +5473,48 @@ function couponRenderRow(item) {
     }
 
     return li;
+}
+
+function couponShowDetail(code) {
+    const account = couponAccount();
+    const item = account && account.codes ? account.codes[code] : null;
+    const modal = document.getElementById('coupon-detail-modal');
+    if (!item || !modal) {
+        return;
+    }
+    const codeEl = document.getElementById('coupon-detail-code');
+    const stateEl = document.getElementById('coupon-detail-state');
+    const srcEl = document.getElementById('coupon-detail-src');
+    const textEl = document.getElementById('coupon-detail-text');
+    if (codeEl) {
+        codeEl.textContent = item.code;
+    }
+    if (stateEl) {
+        stateEl.textContent = item.busy ? '兑换中' : (COUPON_STATUS_TEXT[item.status] || '待兑换');
+        stateEl.className = 'coupon-state ' + (COUPON_STATUS_CLASS[item.status] || '');
+    }
+    if (srcEl) {
+        const dateLabel = couponDateLabel(item.ctime);
+        srcEl.textContent = (item.title || '官方消息') + (dateLabel ? ' · ' + dateLabel : '');
+    }
+    if (textEl) {
+        const raw = String(item.text || '').trim();
+        if (raw) {
+            textEl.textContent = raw;
+            textEl.classList.remove('coupon-detail-text--empty');
+        } else {
+            textEl.textContent = '这条记录是旧版扫描保存的，没有留下原文。重新扫描一次就能补上。';
+            textEl.classList.add('coupon-detail-text--empty');
+        }
+    }
+    modal.classList.add('show');
+}
+
+function closeCouponDetail() {
+    const modal = document.getElementById('coupon-detail-modal');
+    if (modal) {
+        modal.classList.remove('show');
+    }
 }
 
 async function couponFetchBalance() {
@@ -5933,6 +6024,9 @@ function couponMerge(found) {
             if (!prev.msgUuid && item.msgUuid) {
                 prev.msgUuid = item.msgUuid;
             }
+            if (!prev.text && item.text) {
+                prev.text = item.text;
+            }
             return;
         }
         account.codes[item.code] = {
@@ -5944,6 +6038,7 @@ function couponMerge(found) {
             title: item.title,
             ctime: item.ctime,
             msgUuid: item.msgUuid,
+            text: item.text || '',
             status: 'pending',
             addedAt: Date.now()
         };

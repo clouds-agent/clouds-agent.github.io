@@ -5448,6 +5448,80 @@ input[type="checkbox"] {
     color: var(--accent-ink);
 }
 
+.coupon-item__detail {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.04rem 0.4rem;
+    border: 1px solid rgba(17, 26, 46, 0.1);
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.62);
+    color: var(--muted);
+    font-size: 0.66rem;
+    font-weight: 560;
+    line-height: 1.7;
+    cursor: pointer;
+    transition: color 0.18s, border-color 0.18s, background 0.18s;
+}
+
+.coupon-item__detail:hover,
+.coupon-item__detail:focus-visible {
+    color: var(--accent-ink);
+    border-color: rgba(91, 140, 255, 0.42);
+    background: rgba(91, 157, 255, 0.1);
+}
+
+.coupon-detail-card {
+    max-width: 520px;
+}
+
+.coupon-detail-body {
+    padding: 0.95rem 1.15rem 1.15rem;
+}
+
+.coupon-detail-top {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+}
+
+.coupon-detail-code {
+    font-family: var(--font-mono);
+    font-size: 1.06rem;
+    font-weight: 660;
+    letter-spacing: 0.16em;
+    color: var(--ink);
+}
+
+.coupon-detail-src {
+    margin: 0.32rem 0 0;
+    font-size: 0.76rem;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+
+.coupon-detail-text {
+    margin: 0.8rem 0 0;
+    padding: 0.85rem 0.95rem;
+    max-height: 52vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: var(--r-md);
+    border: 1px solid rgba(17, 26, 46, 0.08);
+    background: rgba(244, 248, 254, 0.82);
+    color: var(--ink);
+    font-size: 0.82rem;
+    line-height: 1.72;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    -webkit-user-select: text;
+    user-select: text;
+}
+
+.coupon-detail-text--empty {
+    color: var(--muted);
+}
+
 .coupon-item__src {
     margin: 0.24rem 0 0;
     font-size: 0.74rem;
@@ -5641,6 +5715,16 @@ input[type="checkbox"] {
     .coupon-item__code {
         font-size: 0.86rem;
         letter-spacing: 0.14em;
+    }
+
+    .coupon-item__detail {
+        font-size: 0.64rem;
+        padding: 0.02rem 0.36rem;
+    }
+
+    .coupon-detail-text {
+        max-height: 46vh;
+        font-size: 0.79rem;
     }
 
     .coupon-item__btn {

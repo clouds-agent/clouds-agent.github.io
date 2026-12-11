@@ -526,6 +526,24 @@
         </div>
     </div>
 
+    <!-- 兑换码原文弹窗 -->
+    <div id="coupon-detail-modal" class="modal" onclick="if(event.target===this)closeCouponDetail()">
+        <div class="modal-content coupon-detail-card">
+            <div class="modal-header">
+                <h3>兑换码原文</h3>
+                <button class="modal-close" onclick="closeCouponDetail()" aria-label="关闭">×</button>
+            </div>
+            <div class="coupon-detail-body">
+                <div class="coupon-detail-top">
+                    <span class="coupon-detail-code" id="coupon-detail-code"></span>
+                    <span class="coupon-state" id="coupon-detail-state"></span>
+                </div>
+                <p class="coupon-detail-src" id="coupon-detail-src"></p>
+                <div class="coupon-detail-text" id="coupon-detail-text"></div>
+            </div>
+        </div>
+    </div>
+
     <!-- 个人主页悬浮窗 -->
     <div id="profile-modal" class="modal">
         <div class="modal-content profile-modal">
